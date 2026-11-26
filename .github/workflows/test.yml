@@ -1,0 +1,37 @@
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  synthetic:
+    name: Synthetic tests and golden comparison
+    runs-on: macos-26
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check credential handling and Shortcut source
+        run: |
+          swift test
+          Scripts/build-shortcut.sh --unsigned
+      - name: Build debug executable
+        run: swift build
+      - name: Compare synthetic outcomes
+        run: Tests/run-synthetic.sh "$(swift build --show-bin-path)/journal-sync"
+      - name: Upload synthetic results and run metadata
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: synthetic-test-results
+          path: .build/test-results/
+          include-hidden-files: true
+          if-no-files-found: warn

@@ -1,0 +1,24 @@
+#!/bin/bash
+set -euo pipefail
+
+[[ "${3:-}" == / ]] || exit 0
+source "$(/usr/bin/dirname "$0")/upgrade-common"
+[[ -f "$state" ]] || exit 0
+
+uids="$(/usr/bin/awk -v menu="$menu" -v agent="$agent" '$2 == menu || $2 == agent {print $1}' "$state" | /usr/bin/sort -nu)"
+for uid in $uids; do
+    [[ "$uid" =~ ^[1-9][0-9]*$ ]] || continue
+    /bin/launchctl print "gui/$uid" >/dev/null 2>&1 || continue
+    if ! run_as_user "$uid" "$executable" migrate-login-job; then
+        printf 'Could not migrate the Journal Sync login job for UID %s.\n' "$uid" >&2
+        restore_services || true
+        exit 1
+    fi
+done
+
+while read -r uid job; do
+    [[ "$job" == app && "$uid" =~ ^[1-9][0-9]*$ ]] || continue
+    /bin/launchctl print "gui/$uid" >/dev/null 2>&1 || continue
+    /bin/launchctl print "gui/$uid/$agent" >/dev/null 2>&1 && continue
+    run_as_user "$uid" /usr/bin/open "$app"
+done < "$state"

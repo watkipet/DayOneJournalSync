@@ -1,0 +1,10 @@
+PASS exports archive resources and replay unchanged
+PASS two-way timestamp proposals and no deletion on omission
+PASS invalid edit timestamp leaves master unchanged
+PASS concurrent edits preserve both versions and merge acknowledges both copies
+PASS unsupported app build pauses its export adapter
+PASS converter pack integrity and activation
+PASS account pagination and user edit timestamp
+PASS account update by ID with current body and stamp
+PASS account creation and duplicate retry guard
+PASS account sign-out falls back to desktop exports

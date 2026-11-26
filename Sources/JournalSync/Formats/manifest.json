@@ -1,0 +1,19 @@
+{
+  "formatVersion": 1,
+  "converters": [
+    {
+      "platform": "day-one",
+      "version": "2026.24",
+      "build": "1796",
+      "decoder": "day-one-json-v1",
+      "exportStylesheet": "day-one-json-v1"
+    },
+    {
+      "platform": "apple-journal",
+      "version": "2.0",
+      "build": "49.120.2",
+      "decoder": "apple-journal-html-v1",
+      "exportStylesheet": "apple-journal-html-v1"
+    }
+  ]
+}

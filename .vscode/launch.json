@@ -1,0 +1,24 @@
+{
+    "configurations": [
+        {
+            "type": "swift",
+            "request": "launch",
+            "args": [],
+            "cwd": "${workspaceFolder:DayOneJournalSync}",
+            "name": "Debug journal-sync",
+            "target": "journal-sync",
+            "configuration": "debug",
+            "preLaunchTask": "swift: Build Debug journal-sync"
+        },
+        {
+            "type": "swift",
+            "request": "launch",
+            "args": [],
+            "cwd": "${workspaceFolder:DayOneJournalSync}",
+            "name": "Release journal-sync",
+            "target": "journal-sync",
+            "configuration": "release",
+            "preLaunchTask": "swift: Build Release journal-sync"
+        }
+    ]
+}
