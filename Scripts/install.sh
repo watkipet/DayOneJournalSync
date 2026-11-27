@@ -27,16 +27,12 @@ if ! is_standalone "$app"; then
     exit 1
 fi
 /usr/bin/codesign --verify --strict "$app"
-bundle_id="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Contents/Info.plist")"
 if [[ -e "$destination" || -L "$destination" ]] && ! is_standalone "$destination"; then
     printf 'Cannot replace the existing app. If it is the legacy package, run Scripts/uninstall-legacy.sh first.\n' >&2
     exit 1
 fi
 printf 'Install %s\n' "$destination"
-if "$dry_run"; then
-    printf 'Would reset Accessibility authorization for %s after installation.\n' "$bundle_id"
-    exit 0
-fi
+if "$dry_run"; then exit 0; fi
 
 if [[ -e "$destination" ]]; then
     if ! processes="$(/bin/ps -axww -o comm=)"; then
@@ -77,5 +73,4 @@ if [[ -e "$destination" ]]; then
     run_install /bin/mv "$destination" "$stage/previous.app"
 fi
 run_install /bin/mv "$stage/Journal Sync.app" "$destination"
-/usr/bin/tccutil reset Accessibility "$bundle_id"
-printf 'Journal Sync Accessibility authorization was reset. Launch %s through Finder or `open -a`, then click Sync to request access and approve it in System Settings > Privacy & Security > Accessibility.\n' "$destination"
+printf 'Open %s from Finder, then choose Sync. macOS will request Accessibility if needed.\n' "$destination"

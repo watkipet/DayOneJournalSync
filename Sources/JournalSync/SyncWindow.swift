@@ -7,17 +7,20 @@ final class SyncWindow: NSObject {
                                   styleMask: [.titled, .closable, .resizable, .miniaturizable],
                                   backing: .buffered, defer: false)
     private let rows = NSStackView()
+    private let accessibilityButton = NSButton(title: "Open Accessibility Settings", target: nil, action: nil)
     private let status = NSTextField(wrappingLabelWithString: "Get fresh exports from both apps to review changes.")
     private let continueButton = NSButton(title: "Choose Saved Export…", target: nil, action: nil)
     private let copyFolderButton = NSButton(title: "Copy Export Folder Path", target: nil, action: nil)
     private let cancelButton = NSButton(title: "Cancel Export Session", target: nil, action: nil)
     private var preferences = Preferences()
     private var activeProcess: Process?
+    private var exportTask: Task<Void, Never>?
     private var requestedExportAccessibility = false
     private var awaitingExport: Platform?
     private var dayOneExport: URL?
     private var sessionID = UUID()
     private var exportWorkspace: URL?
+    private var exportAutomationFailed = false
 
     init(store: Store) {
         self.store = store
@@ -53,7 +56,10 @@ final class SyncWindow: NSObject {
         cancelButton.action = #selector(cancelExportSession)
         copyFolderButton.target = self
         copyFolderButton.action = #selector(copyExportPath)
-        let sessionControls = NSStackView(views: [copyFolderButton, continueButton, cancelButton])
+        accessibilityButton.target = self
+        accessibilityButton.action = #selector(openAccessibilitySettings)
+        accessibilityButton.isHidden = true
+        let sessionControls = NSStackView(views: [accessibilityButton, copyFolderButton, continueButton, cancelButton])
         rows.orientation = .vertical
         rows.alignment = .leading
         rows.spacing = 8
@@ -335,7 +341,10 @@ final class SyncWindow: NSObject {
     }
 
     @objc private func cancelExportSession() {
+        exportTask?.cancel()
+        exportTask = nil
         sessionID = UUID()
+        exportAutomationFailed = false
         awaitingExport = nil
         dayOneExport = nil
         discardEmptyWorkspace()
@@ -351,6 +360,9 @@ final class SyncWindow: NSObject {
     }
 
     private func acceptExport(_ file: URL, for platform: Platform) {
+        exportTask?.cancel()
+        exportTask = nil
+        exportAutomationFailed = false
         sessionID = UUID()
         if platform == .dayOne {
             dayOneExport = file
@@ -397,18 +409,32 @@ final class SyncWindow: NSObject {
 
     private func beginExport(_ platform: Platform) {
         awaitingExport = platform
+        exportAutomationFailed = false
         let token = UUID()
         sessionID = token
         let app = platform == .apple ? "Apple Journal" : "Day One"
-        status.stringValue = "Save the \(app) export in this session’s folder for automatic import. Use Copy Export Folder Path to paste it into the save dialog with Command–Shift–G, or choose a saved export."
+        status.stringValue = "Opening the \(app) export and saving it automatically into this session’s folder."
         refresh()
-        Task { @MainActor in
+        guard let destination = exportDestination else {
+            status.stringValue = "Could not prepare the \(app) export destination."
+            alert("Could not save \(app) export", "The per-session export folder is unavailable.")
+            return
+        }
+        exportTask?.cancel()
+        exportTask = Task { @MainActor in
             do {
-                try await JournalExport.open(platform)
+                try await JournalExport.open(platform, savingTo: destination)
+                guard sessionID == token else { return }
+                exportTask = nil
+                status.stringValue = "Waiting for the \(app) export to finish."
+            } catch is CancellationError {
+                return
             } catch {
                 guard sessionID == token else { return }
-                status.stringValue = "Could not open the export dialog. Export in \(app), then choose the saved export here."
-                alert("Could not open \(app) export", error.localizedDescription)
+                exportTask = nil
+                exportAutomationFailed = true
+                status.stringValue = "Automatic saving could not finish. If the export panel is open, it remains available. Save into this session’s folder using Copy Export Folder Path, or choose a saved export."
+                alert("Could not save \(app) export automatically", error.localizedDescription)
             }
         }
         if let destination = exportDestination {
@@ -425,6 +451,10 @@ final class SyncWindow: NSObject {
                             (try? file.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true,
                           let snapshot = try? Export(file) else { previous = nil; continue }
                     if previous == snapshot.fingerprint {
+                        guard exportTask == nil, !exportAutomationFailed else {
+                            previous = snapshot.fingerprint
+                            continue
+                        }
                         acceptExport(file, for: platform)
                         return
                     }
@@ -491,14 +521,21 @@ final class SyncWindow: NSObject {
 
     private func requireExportAccessibility() -> Bool {
         guard JournalExport.requestAccessibility(prompt: !requestedExportAccessibility) else {
-            if requestedExportAccessibility {
-                alert("Accessibility is unavailable",
-                      "Allow Journal Sync in System Settings → Privacy & Security → Accessibility. After changing access, quit and reopen Journal Sync. If an enabled entry still does not work, remove it and add the current app again. Choose Export Files remains available.")
-            }
             requestedExportAccessibility = true
+            status.stringValue = "Allow Journal Sync in Accessibility settings. If it isn’t listed, add Journal Sync.app from Applications. Then return here and click Sync again."
+            accessibilityButton.isHidden = false
             return false
         }
+        accessibilityButton.isHidden = true
         return true
+    }
+
+    @objc private func openAccessibilitySettings() {
+        let pane = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!
+        if !NSWorkspace.shared.open(pane) {
+            alert("Open Accessibility settings",
+                  "Choose System Settings → Privacy & Security → Accessibility, then enable Journal Sync from Applications.")
+        }
     }
 
     @objc private func exportJournal() {
