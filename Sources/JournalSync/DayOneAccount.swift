@@ -156,17 +156,8 @@ struct DayOneAccount {
     }
 
     @discardableResult
-    func pull(into engine: Engine, limited: Bool) throws -> Int? {
+    func pull(into engine: Engine) throws -> Int {
         let store = engine.store
-        let marker = store.root.appendingPathComponent(".day-one-account-last-pull")
-        let identity = digest(Data([executable, journal, profile ?? ""].joined(separator: "\n").utf8))
-        if limited,
-           (try? String(contentsOf: marker, encoding: .utf8)) == identity,
-           let attrs = try? FileManager.default.attributesOfItem(atPath: marker.path),
-           let date = attrs[.modificationDate] as? Date, Date().timeIntervalSince(date) < 300 {
-            return nil
-        }
-
         try synchronize(in: store)
         let entries = try list(["list", "entries", "--journal-id", journal, "--limit", "100", "--sort-method", "editDate"], store: store)
         let path = store.root.appendingPathComponent(".day-one-account-\(UUID().uuidString)")
@@ -194,7 +185,6 @@ struct DayOneAccount {
         try engine.ingest(snapshot, platform: .dayOne)
         try store.archive([file], from: path, platform: .dayOne, into: engine.database)
         try store.save(engine.document)
-        try Data(identity.utf8).write(to: marker, options: .atomic)
         return entries.count
     }
 

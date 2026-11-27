@@ -58,17 +58,4 @@ struct Compatibility {
         }
         return Compatibility(platform: platform, message: "\(installed): \(match.exportStylesheet).", converter: match)
     }
-
-    func reportIfNeeded(store: Store, persistent: Bool) throws {
-        let marker = store.root.appendingPathComponent(".compatibility-\(platform.rawValue)")
-        guard converter == nil else {
-            if FileManager.default.fileExists(atPath: marker.path) {
-                try FileManager.default.removeItem(at: marker)
-            }
-            return
-        }
-        if persistent && (try? String(contentsOf: marker, encoding: .utf8)) == message { return }
-        FileHandle.standardError.write(Data((message + "\n").utf8))
-        if persistent { try Data(message.utf8).write(to: marker, options: .atomic) }
-    }
 }

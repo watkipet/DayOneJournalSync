@@ -93,7 +93,6 @@ trap finish EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-sync settings notifications off
 sync settings apple-shortcut "$shortcut"
 sync settings day-one-account-cli "$dayone"
 sync settings day-one-account-journal "$journal"
@@ -122,7 +121,8 @@ master_id=$(/usr/bin/xmllint --xpath "string(//entry[message='$from_day']/@syncI
 apple_needed=true
 sync create-apple "$master_id"
 
-printf '{"message":"%s","title":"","date":"%s","bookmarked":false}\n' "$from_apple" "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" > "$work/apple-source.json"
+printf '{"message":"%s","html":"<p>%s</p>","title":"","date":"%s","bookmarked":false}\n' \
+    "$from_apple" "$from_apple" "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" > "$work/apple-source.json"
 if ! /usr/bin/shortcuts run "$shortcut" --input-path "$work/apple-source.json" 2>"$work/apple-source.stderr"; then
     if ! grep -Eq "Could(n't|n’t) communicate with a helper application" "$work/apple-source.stderr"; then
         cat "$work/apple-source.stderr" >&2

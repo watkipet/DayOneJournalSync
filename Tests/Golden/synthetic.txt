@@ -1,4 +1,5 @@
 PASS exports archive resources and replay unchanged
+PASS export ZIP pairs import together after both snapshots validate
 PASS two-way timestamp proposals and no deletion on omission
 PASS invalid edit timestamp leaves master unchanged
 PASS concurrent edits preserve both versions and merge acknowledges both copies

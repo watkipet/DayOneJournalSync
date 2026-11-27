@@ -1,6 +1,6 @@
 # Architecture
 
-Day One Journal Sync is a per-user Swift service. It reconciles observations from Day One and Apple Journal through a local XML master. Changes to either app start with a proposal and require approval for that entry.
+Day One Journal Sync is an interactive Swift macOS app. It reconciles observations from Day One and Apple Journal through a local XML master. Changes to either app start with a proposal and require approval for that entry.
 
 ## Components and data flow
 
@@ -11,39 +11,37 @@ flowchart LR
     Account["Automattic account CLI"]
     DayExport["Day One JSON export"]
     AppleExport["Apple Journal HTML export"]
-    Agent["Swift reconciliation agent"]
+    App["Interactive Journal Sync app"]
     Convert["Version-selected XSLT and XSD validation"]
     Master[("XML master and archived export blobs")]
     Review["Review state"]
-    User["User and menu-bar companion"]
+    User["User and review window"]
     Write["Approved app adapter"]
 
     DayOne <--> Account
     DayOne --> DayExport
     Apple --> AppleExport
-    Account --> Agent
-    DayExport --> Agent
-    AppleExport --> Agent
-    Agent --> Convert
+    DayExport --> App
+    AppleExport --> App
+    App --> Convert
     Convert <--> Master
     Master --> Review
     Review --> User
     User --> Write
-    Write --> Account
     Write --> DayOne
     Write --> Apple
 ```
 
 | Component | Responsibility |
 | --- | --- |
-| [LaunchAgent](../Sources/JournalSync/LaunchAgent.swift) | Processes completed snapshots at login and at one-minute intervals. Registers a separate GUI companion for the menu and notifications. |
-| [Day One account adapter](../Sources/JournalSync/DayOneAccount.swift) | Prefers a signed-in official CLI for the configured journal. Reads paginated observations, uses user-edit timestamps, and accepts approved writes by native ID. Credentials and encryption keys stay with the official CLI. |
-| [Desktop export adapters](../Sources/JournalSync/Export.swift) | Read completed Day One JSON and Apple Journal HTML exports. The Apple export menu can be opened on request through System Events. |
+| [Sync window](../Sources/JournalSync/SyncWindow.swift) | Collects both exports when the user requests a sync. Displays proposals, links, and conflicts in the same window. |
+| [Day One account adapter](../Sources/JournalSync/DayOneAccount.swift) | Provides an optional developer CLI adapter for a signed-in account. Reads paginated observations, uses user-edit timestamps, and accepts approved writes by native ID. Credentials and encryption keys stay with the official CLI. |
+| [Desktop export adapters](../Sources/JournalSync/Export.swift) | Read completed Day One JSON and Apple Journal HTML exports. The app opens each export dialog on request through Accessibility. ZIP extraction and conversion run after export. |
 | [Format definitions](../Sources/JournalSync/Formats) | Normalize decoded exports or account JSON to platform XML. Separate XSLTs map platform XML to master observations and produce destination-specific proposals. XSDs validate the master and platform boundaries. |
 | [Store and reconciliation engine](../Sources/JournalSync/Engine.swift) | Keep native identities, reject stale input, detect divergence, compute proposals, and stage merges. A file lock serializes mutations and an atomic replacement commits the validated master. |
-| [Menu and merge window](../Sources/JournalSync/MenuBar.swift) | Display pending work, compatibility issues and conflicts. Open the three-pane merge view and ask for approval before starting app interactions. |
+| [Merge window](../Sources/JournalSync/MergeWindow.swift) | Display pending work, compatibility issues and conflicts. Open the three-pane merge view and ask for approval before starting app interactions. |
 
-The account adapter polls at most once every five minutes during scheduled runs. An explicit sync can fetch sooner. If the account executable or login is unavailable, the Day One desktop export remains the fallback. If an established account sync fails, the service reports its failure. The two apps can also supply validated platform XML through the explicit ingest command.
+A sync session takes both snapshots before reconciling. Either source can be collected through its export dialog or selected from disk. Both snapshots must pass conversion before the updated master is committed. Validated platform XML remains available for developer-driven imports.
 
 ## Master and preservation
 
@@ -59,7 +57,7 @@ erDiagram
 - Every master entry has its own stable ID and can link to one native observation per platform. Day One uses its UUID. Apple HTML uses a provisional export filename, which should be checked after entry-date or same-day ordering changes.
 - Observations contain shared fields and native payload references. The master records a common base once the copies agree. Conflict resolution keeps the two latest copies and the base. The merge view computes line differences from this base when it opens.
 - Each imported archive records its source file paths and hashes. Identical files share a content-addressed blob. An export can preserve attachment bytes, formatting and platform-specific fields even when a destination writer handles only the body. Account listings preserve JSON and media metadata.
-- The service stores journal data as local XML and export files in a user-owned directory. The storage is separate from both live app containers. The account CLI communicates with Day One when that adapter is configured. [Storage formats and app interfaces](storage-formats.md)
+- The app stores journal data as local XML and export files in a user-owned directory. The storage is separate from both live app containers. The account CLI communicates with Day One when explicitly used. [Storage formats and app interfaces](storage-formats.md)
 
 ## Reconciliation
 
@@ -98,17 +96,16 @@ The merge window shows Day One on the left, a draft initialized from the base in
 
 ```mermaid
 sequenceDiagram
-    participant Agent as Reconciliation agent
-    participant Menu as Menu bar or CLI
+    participant Client as Journal Sync app or CLI
     actor Owner as Account owner
-    participant App as Target adapter
-    Agent->>Menu: Publish proposals and conflicts
-    Menu-->>Owner: Show the configured signal
-    Owner->>Menu: Review and approve a specific write
-    Menu->>App: Request the approved change
-    App->>App: Recheck the target before an existing-body write
-    App-->>Owner: Report result or prompt for manual completion
-    Agent->>Agent: Confirm from the next account pull or export
+    participant Adapter as Target adapter
+    Client->>Client: Publish proposals and conflicts
+    Client-->>Owner: Show the review window
+    Owner->>Client: Review and approve a specific write
+    Client->>Adapter: Request the approved change
+    Adapter->>Adapter: Recheck the target before an existing-body write
+    Adapter-->>Owner: Report result or prompt for manual completion
+    Client->>Client: Confirm from a later account pull or fresh export
 ```
 
 | Destination | Create | Existing entry |
@@ -119,11 +116,13 @@ sequenceDiagram
 
 After creating a copy, the user links it to the source. A local creation marker prevents accidental retries until the copy has been checked. A body write transfers plain text through the interactive Accessibility adapter. Other metadata and media can be applied in the apps.
 
+The Apple Journal Create Entry Shortcut contract and authoring workflow are documented in [Apple Shortcuts](shortcuts.md).
+
 ## Compatibility and release
 
-Desktop converters are mapped to exact version and build numbers. The shipped entries cover Day One 2026.24 build 1796 and Apple Journal 2.0 build 49.120.2. Unknown builds pause their desktop adapter and appear in review state. That state drives the optional exclamation mark and notifications.
+Desktop converters are mapped to exact version and build numbers. The shipped entries cover Day One 2026.24 build 1796 and Apple Journal 2.0 build 49.120.2. Unknown builds pause their desktop adapter and appear as issues in the review window.
 
-The active converter pack lives under the user’s data directory. A pack update can come from a local file or a central HTTPS host. The bridge validates a separately supplied SHA-256 digest, checks the XSD and XSLT against the current master and representative inputs, and then atomically switches the active pack. A new file encoding can require a Swift decoder update. The package installs the companion app in Applications. The app offers account and Shortcut setup, then enables the LaunchAgents in the user’s login session. The proposed automatic update protocol and private production workflow are described in the [converter update service specification](converter-updates.md).
+The active converter pack lives under the user’s data directory. A pack update can come from a local file or a central HTTPS host. The bridge validates a separately supplied SHA-256 digest, checks the XSD and XSLT against the current master and representative inputs, and then atomically switches the active pack. A new file encoding can require a Swift decoder update. The ZIP contains a standalone app for Applications. A separate legacy uninstaller removes login jobs from earlier package releases. The proposed automatic update protocol and private production workflow are described in the [converter update service specification](converter-updates.md).
 
 ## Use cases and scenarios
 
@@ -138,7 +137,7 @@ The active converter pack lives under the user’s data directory. A pack update
 | Resolve concurrent edits | Both copies differ from their common base | Save both and let the user combine or choose text. |
 | Resolve missing or tied timestamps | Linked copies disagree with no usable base | Require user review. |
 | Protect a newer destination | Body or account edit stamp changed before an approved write | Stop the write and request another observation. |
-| Avoid interruption | Banners disabled and icon enabled | Show an exclamation mark and wait for user action. |
+| Avoid unintended writes | App is open but no change has been approved | Keep the entries unchanged until the user approves an action. |
 | Keep unsupported features | One side includes media or native-only fields | Preserve the exported source while converting supported shared fields. |
 | Handle incomplete snapshots | Previously seen entry is absent | Retain its observation and avoid a delete. |
 | Upgrade an app | A desktop build is unknown | Pause that converter and surface the version issue. |

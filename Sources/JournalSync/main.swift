@@ -4,8 +4,9 @@ import Foundation
 private let help = """
 Usage: journal-sync [--root DIRECTORY] COMMAND
 
-  sync                             Process completed exports in the inbox
   import-export PLATFORM PATH      Ingest an extracted export now
+  import-pair DAY_ONE APPLE          Reconcile two completed exports
+  pull-day-one-account             Pull the configured Day One account
   ingest PLATFORM SNAPSHOT.xml     Ingest a normalized XML snapshot
   proposals PLATFORM               Print proposed writes for that platform as XML
   link DAY_ONE_ID APPLE_ID         Pair two existing observations
@@ -16,17 +17,14 @@ Usage: journal-sync [--root DIRECTORY] COMMAND
   create-apple MASTER_ID           Run the configured Journal creation shortcut
   create-day-one MASTER_ID         Run the bundled Day One CLI to create an entry
   reset-create PLATFORM MASTER_ID  Allow retry after checking for a created copy
-  settings [KEY VALUE]             Configure menu, notifications, and journal adapters
+  settings [KEY VALUE]             Configure journal adapters and the Apple Shortcut
   day-one-account-status           Check the configured account adapter and login
-  menu-bar                         Run the optional menu-bar companion
   review                           List pending actions and compatibility issues
   conflict MASTER_ID               Print the base and the two conflicting bodies
   merge-body MASTER_ID REVISION FILE
                                    Stage a reviewed merged body from a UTF-8 file
   compatibility                    Print installed-build compatibility
   update-converters SOURCE SHA256  Activate a verified file or HTTPS converter pack
-  enable                           Register the per-user LaunchAgent
-  disable                          Unregister the per-user login job
 
 Platforms: day-one, apple-journal
 Default data directory: ~/Library/Application Support/DayOneJournalSync
@@ -47,28 +45,18 @@ private func command() throws -> Int32 {
     let home = FileManager.default.homeDirectoryForCurrentUser
     var root = home.appendingPathComponent("Library/Application Support/DayOneJournalSync")
     if arguments.first == "--root" {
-        guard arguments.count >= 3 else { throw SyncError(help) }
+        guard arguments.count >= 2,
+              arguments.count > 2 || Bundle.main.bundleIdentifier == "com.dayonejournalsync.app" else {
+            throw SyncError(help)
+        }
         root = URL(fileURLWithPath: arguments[1]).standardizedFileURL
         arguments.removeFirst(2)
     }
 
-    if arguments == ["migrate-login-job"] {
-        try LaunchAgent(home: home).migrate()
-        return 0
-    }
     let store = try Store(root: root)
     switch arguments {
     case []:
-        MenuBar(store: store).run(showWelcome: true)
-        return 0
-    case ["menu-bar"]:
-        MenuBar(store: store).run()
-        return 0
-    case ["service"]:
-        MenuBar(store: store).run(backgroundSync: true)
-        return 0
-    case ["enable"]:
-        try LaunchAgent(home: home).enable(store: store)
+        SyncWindow(store: store).run()
         return 0
     case ["export-apple"]:
         let report = try store.locked { Compatibility.check(.apple, pack: try store.pack) }
@@ -77,10 +65,7 @@ private func command() throws -> Int32 {
             throw SyncError("Could not open Apple Journal.")
         }
         let script = Bundle.module.resourceURL!.appendingPathComponent("open-apple-export.applescript")
-        return try run("/usr/bin/osascript", [script.path])
-    case ["disable"]:
-        try LaunchAgent(home: home).disable()
-        return 0
+        return try run("/usr/bin/osascript", [script.path], timeout: 15)
     default: break
     }
 
@@ -129,11 +114,11 @@ private func command() throws -> Int32 {
         return 0
     }
 
-    if arguments.count == 2 && arguments[0] == "create-day-one" {
+    if arguments.count == 2 && ["create-day-one", "create-day-one-local"].contains(arguments[0]) {
         let payload = store.root.appendingPathComponent(".day-one-new-\(UUID().uuidString).md")
         defer { try? FileManager.default.removeItem(at: payload) }
         let cli = "/Applications/Day One.app/Contents/MacOS/dayone"
-        let account = try store.locked { try signedInDayOne(in: store) }
+        let account = arguments[0] == "create-day-one-local" ? nil : try store.locked { try signedInDayOne(in: store) }
         var accountPayload: Engine.CreationInput?
         var options: [String] = try store.locked {
             let id = arguments[1]
@@ -204,13 +189,11 @@ private func command() throws -> Int32 {
                 print("Day One account adapter ready for journal \(account.journal).")
                 return 0
             }
-            print(dayOneAccountIssue(settings) ?? "Day One account adapter is off. The service checks local exports.")
+            print(dayOneAccountIssue(settings) ?? "Day One account adapter is off. Import a Day One export from the app.")
             return 2
         case ("settings", 3):
             var settings = try Preferences.load(from: store.root)
             switch (arguments[1], arguments[2]) {
-            case ("notifications", "on"), ("notifications", "off"): settings.notifications = arguments[2] == "on"
-            case ("menu-bar", "on"), ("menu-bar", "off"): settings.menuBar = arguments[2] == "on"
             case ("day-one-account-cli", "auto"): settings.dayOneAccountCLI = nil
             case ("day-one-account-cli", let value) where value.hasPrefix("/"):
                 settings.dayOneAccountCLI = value
@@ -224,7 +207,7 @@ private func command() throws -> Int32 {
             case ("day-one-journal", let value) where !value.isEmpty: settings.dayOneJournal = value
             case ("apple-shortcut", "off"): settings.appleShortcut = nil
             case ("apple-shortcut", let value) where !value.isEmpty && !value.hasPrefix("-"): settings.appleShortcut = value
-            default: throw SyncError("Unknown setting or value. See the README for account adapter and menu settings.")
+            default: throw SyncError("Unknown setting or value. See the README for available settings.")
             }
             try settings.save(to: store.root)
 
@@ -237,73 +220,23 @@ private func command() throws -> Int32 {
             if account != nil { print("Day One account adapter ready and preferred.") }
             else if let issue = dayOneAccountIssue(settings) { print(issue) }
             return reports.contains { $0.converter == nil && ($0.platform != .dayOne || account == nil) } ? 2 : 0
-        case ("sync", 1), ("agent-tick", 1):
-            let startedAt = Date()
-            let automatic = arguments[0] == "agent-tick"
-            let pack = try store.pack
-            let account = try signedInDayOne(in: store)
-            let accountIssueMarker = store.root.appendingPathComponent(".day-one-account-failure")
-            var failed = false
-            var readbacks: [Platform: SyncReport.Readback] = [:]
-            for platform in Platform.allCases {
-                do {
-                    if platform == .dayOne {
-                        if FileManager.default.fileExists(atPath: accountIssueMarker.path) {
-                            try FileManager.default.removeItem(at: accountIssueMarker)
-                        }
-                        if let account {
-                            do {
-                                let count = try account.pull(into: Engine(store), limited: automatic)
-                                readbacks[platform] = count.map { .account(entries: $0) } ?? .deferred
-                            } catch {
-                                try Data(error.localizedDescription.utf8).write(to: accountIssueMarker, options: .atomic)
-                                throw error
-                            }
-                            continue
-                        }
-                    }
-                    let report = Compatibility.check(platform, pack: pack)
-                    try report.reportIfNeeded(store: store, persistent: automatic)
-                    guard let converter = report.converter else {
-                        readbacks[platform] = .unsupported
-                        continue
-                    }
-                    let inbox = store.root.appendingPathComponent("inbox").appendingPathComponent(platform.rawValue)
-                    guard FileManager.default.fileExists(atPath: inbox.path) else {
-                        readbacks[platform] = .missingExport
-                        continue
-                    }
-                    let engine = try Engine(store)
-                    if try engine.watch(platform, using: converter) {
-                        try store.save(engine.document)
-                        readbacks[platform] = .importedExport
-                    } else {
-                        readbacks[platform] = .unchangedExport
-                    }
-                } catch {
-                    readbacks[platform] = .failed
-                    FileHandle.standardError.write(Data(("Could not process \(platform.rawValue): \(error.localizedDescription)\n").utf8))
-                    failed = true
-                }
+        case ("pull-day-one-account", 1):
+            guard let account = try signedInDayOne(in: store) else {
+                throw SyncError("Connect a signed-in Day One account before refreshing it.")
             }
+            let count = try account.pull(into: Engine(store))
             try publishReview(in: store)
-            let review = ReviewState.load(from: store.root)
-            let items = review?.items ?? []
-            let report = SyncReport(
-                startedAt: startedAt, finishedAt: Date(), automatic: automatic,
-                dayOne: readbacks[.dayOne] ?? .failed, apple: readbacks[.apple] ?? .failed,
-                appleCreations: items.filter { $0.kind == .create }.count,
-                reviewItems: items.count, issues: review?.compatibility.count ?? 0
-            )
-            try report.record(in: store.root)
-            if !automatic { print(report.summary) }
-            return failed ? 1 : 0
+            print("Imported \(count) entries from the connected Day One journal.")
+        case ("import-pair", 3):
+            let engine = try Engine(store)
+            try importSnapshot(arguments[1], side: .dayOne, into: engine)
+            try importSnapshot(arguments[2], side: .apple, into: engine)
+            try store.save(engine.document)
+            try publishReview(in: store)
         case ("import-export", 3):
             let side = try platform(arguments[1])
-            let report = Compatibility.check(side, pack: try store.pack)
-            guard let converter = report.converter else { throw SyncError(report.message) }
             let engine = try Engine(store)
-            try engine.importExport(Export(URL(fileURLWithPath: arguments[2]).standardizedFileURL), using: converter)
+            try importSnapshot(arguments[2], side: side, into: engine)
             try store.save(engine.document)
             try publishReview(in: store)
         case ("ingest", 3):
@@ -322,12 +255,12 @@ private func command() throws -> Int32 {
         case ("proposals", 2):
             let result = try Engine(store).proposals(for: platform(arguments[1]))
             FileHandle.standardOutput.write(result.xmlData)
-        case ("apply-body", 3):
+        case ("apply-body", 3), ("apply-body-local", 3):
             let side = try platform(arguments[1])
-            if side == .dayOne, let account = try signedInDayOne(in: store) {
+            if arguments[0] == "apply-body", side == .dayOne, let account = try signedInDayOne(in: store) {
                 let target = try Engine(store).dayOneAccountUpdate(for: arguments[2])
                 try account.update(target, store: store)
-                try account.pull(into: Engine(store), limited: false)
+                try account.pull(into: Engine(store))
                 try publishReview(in: store)
             } else {
                 let report = Compatibility.check(side, pack: try store.pack)
@@ -380,6 +313,14 @@ private func command() throws -> Int32 {
     }
 }
 
+private func importSnapshot(_ path: String, side: Platform, into engine: Engine) throws {
+    let report = Compatibility.check(side, pack: try engine.store.pack)
+    guard let converter = report.converter else { throw SyncError(report.message) }
+    try Export.withSnapshot(URL(fileURLWithPath: path).standardizedFileURL, in: engine.store.root) {
+        try engine.importExport($0, using: converter)
+    }
+}
+
 func signedInDayOne(in store: Store) throws -> DayOneAccount? {
     guard let account = DayOneAccount.configured(try Preferences.load(from: store.root)),
           account.isSignedIn(store: store) else { return nil }
@@ -402,8 +343,6 @@ func publishReview(in store: Store) throws {
     var supported = Set(reports.filter { $0.converter != nil }.map(\.platform))
     if account != nil {
         supported.insert(.dayOne)
-        let marker = store.root.appendingPathComponent(".day-one-account-failure")
-        if let failure = try? String(contentsOf: marker, encoding: .utf8) { issues.append(failure) }
     } else if let issue = dayOneAccountIssue(try Preferences.load(from: store.root)) {
         issues.append(issue)
     }

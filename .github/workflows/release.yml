@@ -27,22 +27,22 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Build and check versioned installer
+      - name: Build and check versioned app archive
         env:
-          PACKAGE_FILE: DayOneJournalSync-${{ matrix.arch }}.pkg
+          PACKAGE_FILE: DayOneJournalSync-${{ matrix.arch }}.zip
         run: |
-          export JOURNALSYNC_PACKAGE_VERSION="${GITHUB_REF_NAME#v}"
-          Scripts/build-pkg.sh
-          Scripts/check-pkg.sh ".build/installer/$PACKAGE_FILE"
+          export JOURNALSYNC_APP_VERSION="${GITHUB_REF_NAME#v}"
+          Scripts/build-app.sh
+          Scripts/check-app.sh ".build/distribution/$PACKAGE_FILE"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: installer-${{ matrix.arch }}
-          path: .build/installer/*.pkg
+          name: app-${{ matrix.arch }}
+          path: .build/distribution/*.zip
           include-hidden-files: true
           if-no-files-found: error
 
   draft:
-    name: Draft release with both installers
+    name: Draft release with both app archives
     needs: package
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -51,21 +51,21 @@ jobs:
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: installer-*
+          pattern: app-*
           path: release
           merge-multiple: true
       - name: Create draft release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          test -f release/DayOneJournalSync-arm64.pkg
-          test -f release/DayOneJournalSync-x86_64.pkg
-          (cd release && sha256sum DayOneJournalSync-*.pkg > SHA256SUMS)
+          test -f release/DayOneJournalSync-arm64.zip
+          test -f release/DayOneJournalSync-x86_64.zip
+          (cd release && sha256sum DayOneJournalSync-*.zip > SHA256SUMS)
           if existing=$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft); then
             test "$existing" = true
-            gh release upload "$GITHUB_REF_NAME" release/*.pkg release/SHA256SUMS \
+            gh release upload "$GITHUB_REF_NAME" release/*.zip release/SHA256SUMS \
               --repo "$GITHUB_REPOSITORY" --clobber
           else
-            gh release create "$GITHUB_REF_NAME" release/*.pkg release/SHA256SUMS \
+            gh release create "$GITHUB_REF_NAME" release/*.zip release/SHA256SUMS \
               --repo "$GITHUB_REPOSITORY" --verify-tag --draft --generate-notes
           fi

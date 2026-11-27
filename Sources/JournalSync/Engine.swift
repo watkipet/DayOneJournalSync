@@ -66,9 +66,9 @@ struct Engine {
         let knownIDs: Set<String>
 
         func matches(_ observation: XMLElement) -> Bool {
-            guard !input.message.isEmpty,
+            guard !input.message.isEmpty || input.title?.isEmpty == false,
                   input.title == (observation.first("title")?.stringValue ?? ""),
-                  input.message == observation.first("body")?.stringValue,
+                  input.message == (observation.first("body")?.stringValue ?? ""),
                   let calendarDay, let date = observation.attribute("date") else { return false }
             if let bookmark = observation.first("bookmark")?.stringValue,
                input.bookmarked != (bookmark == "true" || bookmark == "1") { return false }
@@ -121,20 +121,6 @@ struct Engine {
         guard try Export(export.source).fingerprint == export.fingerprint else {
             throw SyncError("Export changed during processing. Retry with a completed snapshot.")
         }
-    }
-
-    func watch(_ platform: Platform, using converter: ConverterPack.Mapping) throws -> Bool {
-        let source = store.root.appendingPathComponent("inbox").appendingPathComponent(platform.rawValue)
-        guard FileManager.default.fileExists(atPath: source.path) else { return false }
-        let sourceExport = try Export(source)
-        let watch = database.elements(forName: "watch").first { $0.attribute("platform") == platform.rawValue }
-        let fingerprint = digest(Data(try (sourceExport.fingerprint + store.pack.directory.lastPathComponent + converter.build).utf8))
-        guard watch?.attribute("fingerprint") != fingerprint else { return false }
-        try importExport(sourceExport, using: converter)
-        let checkpoint = watch ?? database.append("watch")
-        checkpoint.set("platform", platform.rawValue)
-        checkpoint.set("fingerprint", fingerprint)
-        return true
     }
 
     struct LinkChoice {
@@ -229,9 +215,11 @@ struct Engine {
         if lhs.attribute("platform") != rhs.attribute("platform") {
             let dayOne = lhs.attribute("platform") == Platform.dayOne.rawValue ? lhs : rhs
             let apple = dayOne === lhs ? rhs : lhs
-            let projection = appleText(for: dayOne)
-            guard projection.title == (apple.first("title")?.stringValue ?? ""),
-                  projection.plain == body(apple) else { return false }
+            let appleTitle = apple.first("title")?.stringValue ?? ""
+            if (dayOne.first("title")?.stringValue ?? "") != appleTitle || body(dayOne) != body(apple) {
+                let projection = appleText(for: dayOne)
+                guard projection.title == appleTitle, projection.plain == body(apple) else { return false }
+            }
         } else {
             guard (lhs.first("title")?.stringValue ?? "") == (rhs.first("title")?.stringValue ?? ""),
                   body(lhs) == body(rhs) else { return false }
@@ -252,6 +240,16 @@ struct Engine {
 
     private func appleText(for record: XMLElement) -> AppleJournalText {
         AppleJournalText(title: record.first("title")?.stringValue, body: body(record), native: record.first("native"))
+    }
+
+    private func reviewTitle(_ proposal: XMLElement?, dayOne: XMLElement?) -> String {
+        let title = proposal?.first("title")?.stringValue
+        if let title, !title.isEmpty { return title }
+        if let dayOne {
+            let inferred = appleText(for: dayOne).title
+            if !inferred.isEmpty { return inferred }
+        }
+        return "Untitled entry"
     }
 
     private func revision(of entry: XMLElement) -> String { digest(Data(entry.xmlString.utf8)) }
@@ -318,7 +316,7 @@ struct Engine {
         if platform == .apple, entry.first("mergedBody") == nil, let source = record(in: entry, for: .dayOne) {
             let text = appleText(for: source)
             // Accessibility replaces selected text as plain text. Leave rich edits for review.
-            guard text.markdown == text.plain,
+            guard !text.requiresFormatting,
                   text.title == (destination.first("title")?.stringValue ?? "") else { return nil }
             after = text.plain
         }
@@ -327,16 +325,14 @@ struct Engine {
     }
 
     func publishReview(issues: [String], supported: Set<Platform>) throws {
-        var proposalBytes = Data()
         var items: [ReviewState.Item] = []
         let indexed = Dictionary(uniqueKeysWithValues: allEntries.map { ($0.attribute("id")!, $0) })
         for entry in allEntries where entry.attribute("conflict") == "true" {
-            let name = record(in: entry, for: .dayOne)?.first("title")?.stringValue
-            items.append(.init(id: entry.attribute("id")!, title: name ?? "Untitled entry", kind: .conflict))
+            let name = reviewTitle(nil, dayOne: record(in: entry, for: .dayOne))
+            items.append(.init(id: entry.attribute("id")!, title: name, kind: .conflict))
         }
         for platform in Platform.allCases where supported.contains(platform) {
             let proposals = try proposals(for: platform)
-            proposalBytes.append(proposals.xmlData)
             for proposal in proposals.rootElement()!.elements(forName: "entry") {
                 guard let id = proposal.attribute("syncID"), let entry = indexed[id] else { continue }
                 let kind: ReviewState.Kind
@@ -355,13 +351,11 @@ struct Engine {
                         kind = canEdit ? .dayOneEdit : .dayOneReview
                     }
                 }
-                items.append(.init(id: id, title: proposal.first("title")?.stringValue ?? "Untitled entry", kind: kind))
+                let source = platform == .apple ? record(in: entry, for: .dayOne) : nil
+                items.append(.init(id: id, title: reviewTitle(proposal, dayOne: source), kind: kind))
             }
         }
-        let pending = items.filter { $0.kind != .awaitingExport }
-        let key = pending.map { $0.id + $0.kind.rawValue }.joined(separator: "|") + issues.joined(separator: "|")
-        let revision = key.isEmpty ? nil : digest(Data(key.utf8) + proposalBytes)
-        try ReviewState(items: items, compatibility: issues, notificationRevision: revision).save(to: store.root)
+        try ReviewState(items: items, compatibility: issues).save(to: store.root)
     }
 
     struct CreationInput: Codable {
@@ -374,7 +368,7 @@ struct Engine {
     struct AppleShortcutInput: Codable {
         let title: String
         let message: String
-        let markdown: String?
+        let html: String
         let date: String
         let bookmarked: Bool
     }
@@ -398,7 +392,7 @@ struct Engine {
         let payload = AppleShortcutInput(
             title: text.title,
             message: text.plain,
-            markdown: text.markdown,
+            html: try text.html(using: store.xml),
             date: entry.date ?? ISO8601DateFormatter().string(from: Date()),
             bookmarked: entry.bookmarked ?? false
         )

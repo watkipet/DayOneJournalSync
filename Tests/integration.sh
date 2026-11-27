@@ -14,34 +14,51 @@ assert() {
     fi
 }
 
-mkdir -p "$state/inbox/day-one/photos" "$state/inbox/apple-journal/Entries" "$state/inbox/apple-journal/Resources"
-cat > "$state/inbox/day-one/Journal.json" <<'JSON'
+mkdir -p "$fixtures/day-one/photos" "$fixtures/apple-journal/Entries" "$fixtures/apple-journal/Resources"
+cat > "$state/master.xml" <<'XML'
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<database version="1"><archives/><entries/><watch platform="day-one" fingerprint="0000000000000000000000000000000000000000000000000000000000000000"/></database>
+XML
+cat > "$fixtures/day-one/Journal.json" <<'JSON'
 {"entries": [
   {"uuid":"day-1","title":"Trail","text":"First draft & map","creationDate":"2025-11-03T08:00:00Z","modifiedDate":"2025-11-05T09:00:00Z","starred":true,"tags":["hike"]},
   {"uuid":"day-2","title":"Garden","text":"Unpaired","creationDate":"2025-11-01T08:00:00Z","modifiedDate":"2025-11-05T09:00:00Z"}
 ]}
 JSON
-printf '%s' "photo content" > "$state/inbox/day-one/photos/photo.jpg"
-cat > "$state/inbox/apple-journal/Entries/2025-11-03.html" <<'HTML'
+printf '%s' "photo content" > "$fixtures/day-one/photos/photo.jpg"
+cat > "$fixtures/apple-journal/Entries/2025-11-03.html" <<'HTML'
 <!doctype html>
 <html><head><meta charset="utf-8"><title>Apple Journal Export</title></head>
 <body><div class="pageHeader">Monday, November 3, 2025</div><div class="title">Trail</div><div class="bodyText"><p>Apple draft &amp; map</p><p>Another line</p></div></body></html>
 HTML
-printf '%s' '{"location":"Forest"}' > "$state/inbox/apple-journal/Resources/resource.json"
+printf '%s' '{"location":"Forest"}' > "$fixtures/apple-journal/Resources/resource.json"
 sync compatibility
-sync sync
+sync import-pair "$fixtures/day-one" "$fixtures/apple-journal"
 
 master="$state/master.xml"
 assert "$(xpath 'count(/database/entries/entry)' "$master")" 3
 assert "$(xpath 'count(/database/archives/archive/file)' "$master")" 4
+assert "$(xpath 'count(/database/watch)' "$master")" 0
 assert "$(xpath 'string(//record[@platform="apple-journal"]/@date)' "$master")" 2025-11-03
 assert "$(xpath 'string(//record[@platform="apple-journal"]/body)' "$master")" $'Apple draft & map\nAnother line'
 assert "$(xpath 'string(//record[@id="day-1"]/bookmark)' "$master")" true
-cmp "$state/inbox/apple-journal/Resources/resource.json" "$state/blobs/$(xpath 'string(//file[@path="Resources/resource.json"]/@sha256)' "$master")"
+cmp "$fixtures/apple-journal/Resources/resource.json" "$state/blobs/$(xpath 'string(//file[@path="Resources/resource.json"]/@sha256)' "$master")"
 cp "$master" "$fixtures/checkpoint.xml"
-sync sync
+sync import-pair "$fixtures/day-one" "$fixtures/apple-journal"
 cmp "$master" "$fixtures/checkpoint.xml"
 printf 'RESULT PASS exports archive resources and replay unchanged\n'
+
+pair="$fixtures/paired-store"
+/usr/bin/ditto -c -k --keepParent "$fixtures/day-one" "$fixtures/Day One.zip"
+/usr/bin/ditto -c -k --keepParent "$fixtures/apple-journal" "$fixtures/Apple Journal.zip"
+if "$binary" --root "$pair" import-pair "$fixtures/Day One.zip" "$fixtures/missing-apple.zip"; then
+    printf 'Expected the incomplete export pair to fail.\n' >&2
+    exit 1
+fi
+[[ ! -e "$pair/master.xml" ]]
+"$binary" --root "$pair" import-pair "$fixtures/Day One.zip" "$fixtures/Apple Journal.zip"
+assert "$(xpath 'count(/database/entries/entry/record)' "$pair/master.xml")" 3
+printf 'RESULT PASS export ZIP pairs import together after both snapshots validate\n'
 
 sync proposals apple-journal > "$fixtures/proposals.xml"
 create=$(xpath 'string(//entry[title="Garden"]/@syncID)' "$fixtures/proposals.xml")
@@ -116,19 +133,13 @@ assert "$(xpath 'string(//entry[record/@id="common-day"]/@conflict)' "$master")"
 sync proposals apple-journal > "$fixtures/proposals.xml"
 assert "$(xpath 'count(//entry[@id="common-apple"])' "$fixtures/proposals.xml")" 0
 
-sync settings menu-bar on
-sync settings notifications off
-sync agent-tick
-python3 - "$state" "$common_id" <<'PYTEST'
+sync review > "$fixtures/review.json"
+python3 "$fixtures/review.json" "$common_id" <<'PYTEST'
 import json
 import pathlib
 import sys
-root = pathlib.Path(sys.argv[1])
-settings = json.loads((root / "settings.json").read_text())
-assert settings["menuBar"] and not settings["notifications"]
-review = json.loads((root / "review.json").read_text())
+review = json.loads(pathlib.Path(sys.argv[1]).read_text())
 assert any(row["id"] == sys.argv[2] and row["kind"] == "conflict" for row in review["items"])
-assert not (root / ".review-notified").exists()
 PYTEST
 
 sync conflict "$common_id" > "$fixtures/conflict.json"
@@ -170,8 +181,11 @@ if sync compatibility; then
 else
     assert "$?" 2
 fi
-sync sync 2>"$fixtures/warning.log"
-assert "$(grep -c 'day-one .*unsupported' "$fixtures/warning.log")" 1
+if sync import-pair "$fixtures/Day One.zip" "$fixtures/Apple Journal.zip" 2>"$fixtures/warning.log"; then
+    printf 'Expected the unsupported Day One export to be rejected.\n' >&2
+    exit 1
+fi
+assert "$(grep -ci unsupported "$fixtures/warning.log")" 1
 printf 'RESULT PASS unsupported app build pauses its export adapter\n'
 
 pack="$(cd "$(dirname "$0")/.." && Scripts/build-converter-pack.sh)"

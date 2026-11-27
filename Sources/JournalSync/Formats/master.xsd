@@ -55,17 +55,10 @@
             </xs:sequence>
           </xs:complexType>
         </xs:element>
-        <xs:element name="watch" minOccurs="0" maxOccurs="2">
-          <xs:complexType>
-            <xs:attribute name="platform" type="platform" use="required"/>
-            <xs:attribute name="fingerprint" type="digest" use="required"/>
-          </xs:complexType>
-        </xs:element>
       </xs:sequence>
       <xs:attribute name="version" type="xs:string" use="required" fixed="1"/>
     </xs:complexType>
     <xs:unique name="uniqueMasterID"><xs:selector xpath="entries/entry"/><xs:field xpath="@id"/></xs:unique>
     <xs:unique name="uniqueNativeID"><xs:selector xpath="entries/entry/record"/><xs:field xpath="@platform"/><xs:field xpath="@id"/></xs:unique>
-    <xs:unique name="oneWatchPerPlatform"><xs:selector xpath="watch"/><xs:field xpath="@platform"/></xs:unique>
   </xs:element>
 </xs:schema>

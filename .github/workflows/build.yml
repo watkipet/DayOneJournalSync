@@ -11,14 +11,14 @@ permissions:
 
 jobs:
   build:
-    name: Build and inspect macOS package
+    name: Build and inspect macOS app
     runs-on: macos-26
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Build Apple silicon package
-        run: Scripts/build-pkg.sh
-      - name: Check package and bundled executable
-        run: Scripts/check-pkg.sh .build/installer/DayOneJournalSync-arm64.pkg
+      - name: Build Apple silicon app
+        run: Scripts/build-app.sh
+      - name: Check app and bundled executable
+        run: Scripts/check-app.sh .build/distribution/DayOneJournalSync-arm64.zip

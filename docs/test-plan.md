@@ -1,6 +1,6 @@
 # Test plan
 
-The synthetic suites exercise the Swift service with isolated stores and fixture data. The live suite exercises real app creation and recoverable cleanup only when explicitly launched.
+The synthetic suites exercise the Swift app engine with isolated stores and fixture data. The live suite exercises real app creation and recoverable cleanup only when explicitly launched.
 
 ## Synthetic regression
 
@@ -18,7 +18,8 @@ Run against a debug executable on macOS. The runner supplies fixture app metadat
 | Export and archive | Decode Day One JSON and Apple HTML, validate native data and media hashes, and replay without changing the master. |
 | Two-way core | Link copies, generate both directions, compare trusted timestamps, and reject timestamps without offsets. |
 | Conflict resolution | Keep both edited copies and the base, reject a stale merge, stage valid text in both directions and confirm the new base after both copies match. |
-| Review state | Save the icon and notification preferences and publish a conflict to the review state. |
+| Apple Journal creation | Check native Day One rich-text runs, Markdown fallback, separate titles, title precedence, formatting, and readback ambiguity. |
+| Review state | Publish a conflict and verify it appears in the review window. |
 | Converter management | Pause an unknown build, reject an invalid digest, and activate a valid converter pack. |
 | Day One account | Page through entries, prefer the user-edit timestamp, apply a verified update by ID, create once, and fall back after sign-out. |
 
@@ -26,7 +27,7 @@ The runner writes stable outcomes to `.build/test-results/synthetic.txt` and com
 
 ## On-demand live end-to-end
 
-Prepare an empty Day One test journal, an official account CLI authenticated to that journal, and a Journal creation Shortcut using the input in the [setup instructions](../README.md#apple-shortcuts). Use a disposable Apple Journal and grant the packaged app Accessibility permission for on-screen cleanup. Run the following from an interactive macOS login session.
+Prepare an empty Day One test journal, an official account CLI authenticated to that journal, and a Journal creation Shortcut using the [Apple Shortcuts setup guide](shortcuts.md). Use a disposable Apple Journal and grant the packaged app Accessibility permission for on-screen cleanup. Run the following from an interactive macOS login session.
 
 ```sh
 Tests/live-e2e.sh --live /usr/local/bin/journal-sync /path/to/account/dayone DAY_ONE_TEST_JOURNAL_ID "Journal Sync — Create Entry"
@@ -42,9 +43,9 @@ The suite reports whether creation and cleanup completed. Cancellation triggers 
 
 ## macOS session checks
 
-Use disposable entries to verify installer registration, menu-bar visibility and exclamation mark, notification permission and delivery, the three-pane editor’s layout and controls, and the interactive selected-body editor in both apps. Verify that disabling alerts leaves the icon usable and that no app is foregrounded by a background poll. For a negative write check, select text from a different entry and confirm the helper refuses it.
+Use disposable entries to verify the standalone window, manual and Accessibility-guided export collection, proposal review, the three-pane editor, and selected-body editing in both apps. Verify that opening Journal Sync leaves both source apps alone until you click Sync. Confirm that Sync collects both exports and stages changes in both directions. For a negative write check, select text from a different entry and confirm the helper refuses it.
 
-For the package smoke check, expand the built package, verify the app signature and property list, run the extracted CLI, and check it loads the embedded converters into an isolated root.
+For the app smoke check, expand the built ZIP, verify the app signature and property list, run the extracted CLI, and check it loads the embedded converters into an isolated root.
 
 
 ## GitHub Actions

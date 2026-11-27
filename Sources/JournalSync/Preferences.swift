@@ -3,8 +3,6 @@ import Foundation
 struct Preferences: Codable {
     static let journalSyncShortcutName = "Journal Sync — Create Entry"
 
-    var notifications = true
-    var menuBar = false
     var appleShortcut: String?
     var dayOneJournal: String?
     var dayOneAccountCLI: String?
@@ -39,8 +37,6 @@ struct ReviewState: Codable {
 
     let items: [Item]
     let compatibility: [String]
-    let notificationRevision: String?
-
     static func load(from root: URL) -> ReviewState? {
         guard let data = try? Data(contentsOf: root.appendingPathComponent("review.json")) else { return nil }
         return try? JSONDecoder().decode(ReviewState.self, from: data)

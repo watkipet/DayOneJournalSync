@@ -64,7 +64,7 @@ sync settings day-one-account-cli "$work/dayone"
 sync settings day-one-account-profile test-profile
 sync settings day-one-account-journal mock-journal
 sync day-one-account-status
-sync sync
+sync pull-day-one-account
 master="$work/store/master.xml"
 [[ "$(xpath 'count(//record[@platform="day-one"])' "$master")" == 2 ]]
 [[ "$(xpath 'string(//record[@id="account-entry"]/@modified)' "$master")" == 2025-12-03T00:00:00.000Z ]]
@@ -96,9 +96,9 @@ if sync day-one-account-status; then
     printf 'Expected signed-out account detection.\n' >&2
     exit 1
 fi
-mkdir -p "$work/store/inbox/day-one"
-printf '%s\n' '{"entries":[{"uuid":"local-fallback","text":"From the desktop export"}]}' > "$work/store/inbox/day-one/Journal.json"
-sync sync
+mkdir -p "$work/local-export"
+printf '%s\n' '{"entries":[{"uuid":"local-fallback","text":"From the desktop export"}]}' > "$work/local-export/Journal.json"
+sync import-export day-one "$work/local-export/Journal.json"
 [[ "$(xpath 'string(//record[@id="local-fallback"]/body)' "$master")" == 'From the desktop export' ]]
 printf 'RESULT PASS account sign-out falls back to desktop exports\n'
 printf 'Account adapter checks passed.\n'

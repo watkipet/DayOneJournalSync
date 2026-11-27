@@ -16,7 +16,7 @@ struct Store {
         guard values.isDirectory == true, values.isSymbolicLink != true,
               (attributes[.ownerAccountID] as? NSNumber)?.uint32Value == getuid(),
               let mode = attributes[.posixPermissions] as? NSNumber, mode.intValue & 0o077 == 0 else {
-            throw SyncError("Use a private service directory owned by the current user with permissions 0700.")
+            throw SyncError("Use a private app data directory owned by the current user with permissions 0700.")
         }
         try FileManager.default.createDirectory(at: root.appendingPathComponent("blobs"), withIntermediateDirectories: true)
     }
@@ -27,10 +27,10 @@ struct Store {
 
     func locked<T>(_ work: () throws -> T) throws -> T {
         let descriptor = open(root.appendingPathComponent(".lock").path, O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0o600)
-        guard descriptor >= 0 else { throw SyncError("Could not open the service lock.") }
+        guard descriptor >= 0 else { throw SyncError("Could not open the app data lock.") }
         defer { close(descriptor) }
         while flock(descriptor, LOCK_EX) != 0 {
-            guard errno == EINTR else { throw SyncError("Could not acquire the service lock.") }
+            guard errno == EINTR else { throw SyncError("Could not acquire the app data lock.") }
         }
         return try work()
     }
@@ -38,7 +38,10 @@ struct Store {
     func load() throws -> XMLDocument {
         do {
             let document = try xml.parse(Data(contentsOf: master))
+            let obsoleteWatches = document.rootElement()?.elements(forName: "watch") ?? []
+            obsoleteWatches.forEach { $0.detach() }
             try xml.validate(document, as: "master")
+            if !obsoleteWatches.isEmpty { try save(document) }
             return document
         } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
             let database = XMLElement(name: "database")

@@ -13,6 +13,50 @@ struct Export {
     let files: [URL]
     let fingerprint: String
 
+    static func withSnapshot<T>(_ source: URL, in root: URL, _ consume: (Export) throws -> T) throws -> T {
+        guard source.pathExtension.lowercased() == "zip" else { return try consume(Export(source)) }
+        let zipped = try Export(source)
+        guard zipped.files == [zipped.source] else { throw SyncError("Choose a ZIP export file.") }
+        let stage = root.appendingPathComponent(".export-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: stage, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: stage) }
+        let directory = stage.appendingPathComponent("contents")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        let metadata = stage.appendingPathComponent("members.txt")
+        func list(_ flag: String) throws -> [Substring] {
+            try Data().write(to: metadata)
+            let output = try FileHandle(forWritingTo: metadata)
+            defer { try? output.close() }
+            guard try run("/usr/bin/unzip", ["-Z", flag, zipped.source.path], quiet: true, output: output) == 0 else {
+                throw SyncError("Could not read the journal export ZIP.")
+            }
+            return try String(contentsOf: metadata, encoding: .utf8).split(whereSeparator: \.isNewline)
+        }
+        let names = try list("-1")
+        let modes = try list("-l").filter { row in
+            let first = row.split(whereSeparator: \.isWhitespace).first ?? ""
+            return first.count == 10 && first.dropFirst().allSatisfy { "rwxstST-".contains($0) }
+        }
+        guard !names.isEmpty, modes.count == names.count,
+              modes.allSatisfy({ $0.first == "-" || $0.first == "d" }),
+              names.allSatisfy({ name in
+                  !name.hasPrefix("/") && !name.contains("\\") && !name.split(separator: "/").contains("..")
+              }) else { throw SyncError("The export ZIP contains an unsupported path or file type.") }
+        guard try run("/usr/bin/unzip", ["-n", "-q", zipped.source.path, "-d", directory.path], quiet: true) == 0,
+              try Export(source).fingerprint == zipped.fingerprint else {
+            throw SyncError("Could not extract a complete journal export.")
+        }
+        let children = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.isDirectoryKey],
+                                                                   options: [.skipsHiddenFiles])
+            .filter { $0.lastPathComponent != "__MACOSX" }
+        let snapshot = try Export(directory)
+        if children.count == 1, let child = children.first, child.lastPathComponent != "Entries",
+           try child.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true {
+            return try consume(Export(child))
+        }
+        return try consume(snapshot)
+    }
+
     init(_ input: URL) throws {
         let values = try input.resourceValues(forKeys: [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey])
         guard values.isSymbolicLink != true else { throw SyncError("Export must be a file or folder.") }
