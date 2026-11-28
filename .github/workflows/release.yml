@@ -30,9 +30,10 @@ jobs:
       - name: Build and check versioned app archive
         env:
           PACKAGE_FILE: DayOneJournalSync-${{ matrix.arch }}.zip
+          JOURNALSYNC_APP_SIGN_IDENTITY: ${{ vars.JOURNALSYNC_APP_SIGN_IDENTITY || '-' }}
         run: |
           export JOURNALSYNC_APP_VERSION="${GITHUB_REF_NAME#v}"
-          Scripts/build-app.sh
+          Scripts/build-release.sh
           Scripts/check-app.sh ".build/distribution/$PACKAGE_FILE"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

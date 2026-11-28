@@ -14,15 +14,20 @@ These mappings were based on the installed bundles, the documented export workfl
 
 ## Install and configure
 
-Run `Scripts/build-app.sh` to build the ZIP in `.build/distribution`, then run `Scripts/install.sh` to install **Journal Sync.app** into **Applications**. The script also accepts a path to a release ZIP. The installer copies the signed bundle from the ZIP and leaves Accessibility permissions alone. Local builds are ad hoc by default. To keep a consistent identity across builds, set `JOURNALSYNC_APP_SIGN_IDENTITY` before running the build and use the same certificate each time. Launch the installed app through Finder or `open -a "/Applications/Journal Sync.app"`. [Accessibility setup and testing](docs/accessibility.md)
+Run `Scripts/build-local.sh` to build the ZIP in `.build/distribution`, then run `Scripts/install.sh` to install **Journal Sync.app** into **Applications**. The script also accepts a path to a release ZIP. The installer copies the signed bundle from the ZIP and leaves Accessibility permissions alone. Local builds automatically use the sole Apple Development identity in Keychain. Set `JOURNALSYNC_APP_SIGN_IDENTITY` to select a specific identity. Launch the installed app through Finder or `open -a "/Applications/Journal Sync.app"`. [Accessibility setup and testing](docs/accessibility.md)
 
 If you installed a prior version from a package, run [the legacy uninstaller](Scripts/uninstall-legacy.sh) first. Pass `--dry-run` to see what it will remove, then `--yes` to remove the login jobs, old application, and command wrapper. The app uses your existing database, archives, settings, and installed Shortcut.
 
 ## Start a sync session
 
-1. Open Journal Sync and click **Sync**. Grant Accessibility when macOS asks, then click **Sync** again.
-2. Journal Sync opens each app’s export, confirms Apple Journal’s export prompt, saves into that sync session’s folder, and dismisses both apps’ completion prompts for automatic import. If it cannot complete a save, the panel remains open; use **Copy Export Folder Path** and **Command–Shift–G** to choose the session folder, or use **Choose Saved Export**. To work from two exports you already have, use **Choose Export Files** instead.
-3. Review the results in the main window. Use **Link Existing Entries** to pair copies. Resolve conflicts in the three-pane editor and approve each write. Run another session to confirm the result from fresh exports.
+Click **Run All** to move through the four steps with eligible copies selected automatically. To review and choose actions before writing, select a row in the workflow table and click **Run Step**. The next step is selected after each step completes. Drag the divider between the two tables to resize them.
+
+1. **Read** exports both apps and shows entries, dates, and proposed changes. Grant Accessibility when macOS asks, then retry the step. Use **Choose Exports to Read** to start with files you already saved.
+2. **Resolve** records your choices from the entry menus. Select a possible copy to link it, or select a conflict to open the three-pane editor. Review any writes proposed after resolving a conflict.
+3. **Write** applies the checked updates and copies. Edits that require selecting an existing entry guide you through the target app.
+4. **Verify** exports both apps again and checks the destination entries. You can also use **Choose Exports to Verify** with fresh files. The results identify confirmed and unconfirmed changes.
+
+If automatic saving pauses, use **Copy Export Folder Path** and **Command–Shift–G** in the app’s save panel or select **Choose Saved Export**.
 
 Day One JSON and ZIP exports and Apple Journal folders and ZIP exports can be selected directly. The app reads from the desktop exports without a subscription or background login job.
 
@@ -68,4 +73,4 @@ A local pack file is also accepted. There is no default update server. An unknow
 
 ## GitHub Actions
 
-The build and synthetic test workflows run on pull requests and pushes to `main`. The test workflow uploads the golden comparison report and separate run metadata. A pushed `vMAJOR.MINOR.PATCH` tag runs the synthetic tests, builds Apple silicon and Intel app archives and creates a draft GitHub release with both ZIPs and their SHA-256 checksums. The apps use ad hoc signing unless a signing identity is configured. Publish the draft after reviewing it.
+The build and synthetic test workflows run on pull requests and pushes to `main`. The test workflow uploads the golden comparison report and separate run metadata. A pushed `vMAJOR.MINOR.PATCH` tag runs the synthetic tests, builds Apple silicon and Intel app archives with `Scripts/build-release.sh`, and creates a draft GitHub release with both ZIPs and their SHA-256 checksums. The release script requires an explicit `JOURNALSYNC_APP_SIGN_IDENTITY`. Use a **Developer ID Application** identity for direct distribution and notarize the result before distributing it. CI passes `-` for ad hoc draft builds by default.

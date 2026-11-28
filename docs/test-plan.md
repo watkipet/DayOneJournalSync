@@ -43,7 +43,7 @@ The suite reports whether creation and cleanup completed. Cancellation triggers 
 
 ## macOS session checks
 
-Use disposable entries to verify the standalone window, manual and Accessibility-guided export collection, proposal review, the three-pane editor, and selected-body editing in both apps. Verify that opening Journal Sync leaves both source apps alone until you click Sync. Confirm that Sync collects both exports and stages changes in both directions. For a negative write check, select text from a different entry and confirm the helper refuses it.
+Use disposable entries to verify **Read → Resolve → Write → Verify**. Step through with saved exports and confirm Write applies only the checked actions. Collect fresh exports in Verify and check that a missing copy remains unconfirmed and a confirmed copy shows the destination. Repeat with **Run All** and automated exports, checking that unresolved conflicts remain available for review. For a negative write check, select text from a different entry and confirm the helper refuses it.
 
 For the app smoke check, expand the built ZIP, verify the app signature and property list, run the extracted CLI, and check it loads the embedded converters into an isolated root.
 

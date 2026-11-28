@@ -134,7 +134,7 @@ sync proposals apple-journal > "$fixtures/proposals.xml"
 assert "$(xpath 'count(//entry[@id="common-apple"])' "$fixtures/proposals.xml")" 0
 
 sync review > "$fixtures/review.json"
-python3 "$fixtures/review.json" "$common_id" <<'PYTEST'
+python3 - "$fixtures/review.json" "$common_id" <<'PYTEST'
 import json
 import pathlib
 import sys

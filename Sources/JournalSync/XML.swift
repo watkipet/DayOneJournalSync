@@ -6,7 +6,7 @@ struct SyncError: LocalizedError {
     init(_ message: String) { errorDescription = message }
 }
 
-enum Platform: String, CaseIterable, Decodable {
+enum Platform: String, CaseIterable, Codable {
     case dayOne = "day-one"
     case apple = "apple-journal"
 

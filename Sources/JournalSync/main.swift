@@ -76,7 +76,7 @@ private func command() throws -> Int32 {
         return 0
     }
 
-    if arguments.count == 2 && arguments[0] == "create-apple" {
+    if (2...3).contains(arguments.count) && arguments[0] == "create-apple" {
         let payload = store.root.appendingPathComponent(".shortcut-\(UUID().uuidString).json")
         defer { try? FileManager.default.removeItem(at: payload) }
         try store.locked {
@@ -90,11 +90,13 @@ private func command() throws -> Int32 {
             guard !FileManager.default.fileExists(atPath: marker.path) else {
                 throw SyncError("Creation was already requested. Check Journal and link the new export before attempting a retry.")
             }
+            let engine = try Engine(store)
+            try engine.verifyCreationRevision(for: id, expected: arguments.dropFirst(2).first)
             let diagnostic = marker.appendingPathExtension("stderr")
             try Data().write(to: diagnostic, options: .atomic)
             let log = try FileHandle(forWritingTo: diagnostic)
             defer { try? log.close() }
-            try Engine(store).prepareAppleCreation(for: id, payload: payload)
+            try engine.prepareAppleCreation(for: id, payload: payload)
             let status: Int32?
             do {
                 status = try run("/usr/bin/shortcuts", ["run", shortcut, "--input-path", payload.path],
@@ -114,7 +116,7 @@ private func command() throws -> Int32 {
         return 0
     }
 
-    if arguments.count == 2 && ["create-day-one", "create-day-one-local"].contains(arguments[0]) {
+    if (2...3).contains(arguments.count) && ["create-day-one", "create-day-one-local"].contains(arguments[0]) {
         let payload = store.root.appendingPathComponent(".day-one-new-\(UUID().uuidString).md")
         defer { try? FileManager.default.removeItem(at: payload) }
         let cli = "/Applications/Day One.app/Contents/MacOS/dayone"
@@ -126,7 +128,10 @@ private func command() throws -> Int32 {
             guard !FileManager.default.fileExists(atPath: marker.path) else {
                 throw SyncError("Creation was already requested. Check Day One before trying again.")
             }
-            let userEntry = try Engine(store).creationInput(for: id, platform: .dayOne)
+            let revision = arguments.dropFirst(2).first
+            let engine = try Engine(store)
+            try engine.verifyCreationRevision(for: id, expected: revision)
+            let userEntry = try engine.creationInput(for: id, platform: .dayOne)
             if account != nil {
                 accountPayload = userEntry
                 try Data().write(to: marker, options: .atomic)
@@ -136,7 +141,7 @@ private func command() throws -> Int32 {
             let report = Compatibility.check(.dayOne, pack: try store.pack)
             guard report.converter != nil else { throw SyncError(report.message) }
             guard FileManager.default.isExecutableFile(atPath: cli) else { throw SyncError("The bundled Day One CLI could not be found.") }
-            guard let journal = try Preferences.load(from: store.root).dayOneJournal else {
+            guard let journal = try Preferences.load(from: store.root).dayOneJournal ?? revision.map({ _ in "Journal" }) else {
                 throw SyncError("Configure a destination journal with settings day-one-journal NAME.")
             }
             let text = userEntry.title.map { "# " + $0 + "\n\n" } ?? ""
@@ -172,6 +177,10 @@ private func command() throws -> Int32 {
 
     return try store.locked {
         switch (arguments[0], arguments.count) {
+        case ("refresh-review", 1):
+            let engine = try Engine(store)
+            if engine.linkLikelyCopies() { try store.save(engine.document) }
+            try publishReview(in: store)
         case ("review", 1):
             try publishReview(in: store)
             if let review = ReviewState.load(from: store.root) {
@@ -229,14 +238,16 @@ private func command() throws -> Int32 {
             print("Imported \(count) entries from the connected Day One journal.")
         case ("import-pair", 3):
             let engine = try Engine(store)
-            try importSnapshot(arguments[1], side: .dayOne, into: engine)
-            try importSnapshot(arguments[2], side: .apple, into: engine)
+            let dayOne = try importSnapshot(arguments[1], side: .dayOne, into: engine)
+            let apple = try importSnapshot(arguments[2], side: .apple, into: engine)
+            engine.linkLikelyCopies()
             try store.save(engine.document)
-            try publishReview(in: store)
+            try publishReview(in: store, observed: [.dayOne: dayOne, .apple: apple])
         case ("import-export", 3):
             let side = try platform(arguments[1])
             let engine = try Engine(store)
             try importSnapshot(arguments[2], side: side, into: engine)
+            engine.linkLikelyCopies()
             try store.save(engine.document)
             try publishReview(in: store)
         case ("ingest", 3):
@@ -313,10 +324,11 @@ private func command() throws -> Int32 {
     }
 }
 
-private func importSnapshot(_ path: String, side: Platform, into engine: Engine) throws {
+@discardableResult
+private func importSnapshot(_ path: String, side: Platform, into engine: Engine) throws -> Set<String> {
     let report = Compatibility.check(side, pack: try engine.store.pack)
     guard let converter = report.converter else { throw SyncError(report.message) }
-    try Export.withSnapshot(URL(fileURLWithPath: path).standardizedFileURL, in: engine.store.root) {
+    return try Export.withSnapshot(URL(fileURLWithPath: path).standardizedFileURL, in: engine.store.root) {
         try engine.importExport($0, using: converter)
     }
 }
@@ -335,7 +347,7 @@ func dayOneAccountIssue(_ settings: Preferences) -> String? {
     return "Day One account login is unavailable. Open Connect Day One in Journal Sync to sign in or check Keychain access."
 }
 
-func publishReview(in store: Store) throws {
+func publishReview(in store: Store, observed: [Platform: Set<String>]? = nil) throws {
     let pack = try store.pack
     let reports = Platform.allCases.map { Compatibility.check($0, pack: pack) }
     let account = try signedInDayOne(in: store)
@@ -346,7 +358,7 @@ func publishReview(in store: Store) throws {
     } else if let issue = dayOneAccountIssue(try Preferences.load(from: store.root)) {
         issues.append(issue)
     }
-    try Engine(store).publishReview(issues: issues, supported: supported)
+    try Engine(store).publishReview(issues: issues, supported: supported, observed: observed)
 }
 
 umask(0o077)

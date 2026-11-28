@@ -19,6 +19,6 @@ jobs:
         with:
           persist-credentials: false
       - name: Build Apple silicon app
-        run: Scripts/build-app.sh
+        run: Scripts/build-local.sh
       - name: Check app and bundled executable
         run: Scripts/check-app.sh .build/distribution/DayOneJournalSync-arm64.zip

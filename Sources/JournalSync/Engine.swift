@@ -12,7 +12,8 @@ struct Engine {
         document = try store.load()
     }
 
-    func ingest(_ snapshot: XMLDocument, platform: Platform) throws {
+    @discardableResult
+    func ingest(_ snapshot: XMLDocument, platform: Platform) throws -> Set<String> {
         try store.xml.validate(snapshot, as: platform.rawValue)
         let source = try store.xml.transform(snapshot.rootElement()!, using: platform.rawValue + "-to-master")
         let records = source.rootElement()!.elements(forName: "record")
@@ -21,6 +22,7 @@ struct Engine {
             if let record = record(in: entry, for: platform) { index[record.attribute("id")!] = entry }
         }
         var seen: Set<String> = []
+        var observed: Set<String> = []
         for incoming in records {
             guard let id = incoming.attribute("id"), seen.insert(id).inserted else {
                 throw SyncError("Snapshot contains a missing or repeated native ID.")
@@ -31,7 +33,10 @@ struct Engine {
             let entry = index[id] ?? entries.append("entry")
             if entry.attribute("id") == nil { entry.set("id", UUID().uuidString) }
             if let previous = record(in: entry, for: platform) {
-                if previous.xmlString == incoming.xmlString { continue }
+                if previous.xmlString == incoming.xmlString {
+                    observed.insert(id)
+                    continue
+                }
                 if let old = editDate(previous.attribute("modified")) {
                     guard let new = editDate(incoming.attribute("modified")), new >= old else { continue }
                     if new == old {
@@ -56,8 +61,10 @@ struct Engine {
                 entry.addChild(incoming.duplicate())
             }
             reconcile(entry)
+            observed.insert(id)
         }
         if platform == .apple { try confirmAppleCreations(seen: seen) }
+        return observed
     }
 
     private struct AppleCreation: Codable {
@@ -115,16 +122,18 @@ struct Engine {
         }
     }
 
-    func importExport(_ export: Export, using converter: ConverterPack.Mapping) throws {
-        try ingest(export.convert(using: converter, xml: store.xml), platform: converter.platform)
+    func importExport(_ export: Export, using converter: ConverterPack.Mapping) throws -> Set<String> {
+        let observed = try ingest(export.convert(using: converter, xml: store.xml), platform: converter.platform)
         try store.archive(export.files, from: export.base, platform: converter.platform, into: database)
         guard try Export(export.source).fingerprint == export.fingerprint else {
             throw SyncError("Export changed during processing. Retry with a completed snapshot.")
         }
+        return observed
     }
 
     struct LinkChoice {
         let id: String
+        let masterID: String
         let label: String
     }
 
@@ -136,7 +145,8 @@ struct Engine {
             let name = observation.first("title")?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             let excerpt = body(observation).split(whereSeparator: \.isNewline).first.map(String.init) ?? "Untitled"
             let date = observation.attribute("date").map { " · " + String($0.prefix(10)) } ?? ""
-            return LinkChoice(id: id, label: String((name.isEmpty ? excerpt : name).prefix(74)) + date + " · " + id.suffix(8))
+            return LinkChoice(id: id, masterID: entry.attribute("id")!,
+                              label: String((name.isEmpty ? excerpt : name).prefix(74)) + date + " · " + id.suffix(8))
         }
     }
 
@@ -149,9 +159,31 @@ struct Engine {
         guard record(in: left, for: .apple) == nil, record(in: right, for: .dayOne) == nil else {
             throw SyncError("One of those native IDs already has a different link.")
         }
-        left.addChild(record(in: right, for: .apple)!.duplicate())
+        attachAppleRecord(record(in: right, for: .apple)!, from: right, to: left)
+    }
+
+    private func attachAppleRecord(_ apple: XMLElement, from right: XMLElement, to left: XMLElement) {
+        left.addChild(apple.duplicate())
         right.detach()
         reconcile(left)
+    }
+
+    @discardableResult
+    func linkLikelyCopies() -> Bool {
+        let candidates = copyCandidates()
+        let indexed = Dictionary(uniqueKeysWithValues: allEntries.map { ($0.attribute("id")!, $0) })
+        var linked = false
+        for (id, candidate) in candidates.dayOne {
+            guard case let .unique(appleID) = candidate, candidates.apple[appleID] == .unique(id),
+                  let left = indexed[id], let right = indexed[appleID],
+                  let dayOne = record(in: left, for: .dayOne), let apple = record(in: right, for: .apple),
+                  dayOne.attribute("date") != nil, apple.attribute("date") != nil,
+                  !body(apple).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  sameContent(dayOne, apple) else { continue }
+            attachAppleRecord(apple, from: right, to: left)
+            linked = true
+        }
+        return linked
     }
 
     func resolve(_ id: String, using platform: Platform) throws {
@@ -210,6 +242,11 @@ struct Engine {
     }
 
     private func body(_ observation: XMLElement) -> String { observation.first("body")?.stringValue ?? "" }
+
+    func observedBody(for id: String, in platform: Platform) -> String? {
+        guard let entry = allEntries.first(where: { $0.attribute("id") == id }) else { return nil }
+        return record(in: entry, for: platform).map(body)
+    }
 
     private func sameContent(_ lhs: XMLElement, _ rhs: XMLElement) -> Bool {
         if lhs.attribute("platform") != rhs.attribute("platform") {
@@ -324,8 +361,9 @@ struct Engine {
         return JournalBodyEdit(platform: platform, before: body(destination), after: after)
     }
 
-    func publishReview(issues: [String], supported: Set<Platform>) throws {
+    func publishReview(issues: [String], supported: Set<Platform>, observed: [Platform: Set<String>]? = nil) throws {
         var items: [ReviewState.Item] = []
+        var batchEligibleIDs: Set<String> = []
         let indexed = Dictionary(uniqueKeysWithValues: allEntries.map { ($0.attribute("id")!, $0) })
         for entry in allEntries where entry.attribute("conflict") == "true" {
             let name = reviewTitle(nil, dayOne: record(in: entry, for: .dayOne))
@@ -352,10 +390,85 @@ struct Engine {
                     }
                 }
                 let source = platform == .apple ? record(in: entry, for: .dayOne) : nil
-                items.append(.init(id: id, title: reviewTitle(proposal, dayOne: source), kind: kind))
+                let creationRevision = kind == .create || kind == .dayOneCreate ? revision(of: entry) : nil
+                if creationRevision != nil,
+                   let sourceID = record(in: entry, for: platform.other)?.attribute("id"),
+                   observed?[platform.other]?.contains(sourceID) == true {
+                    batchEligibleIDs.insert(id)
+                }
+                items.append(.init(id: id, title: reviewTitle(proposal, dayOne: source), kind: kind,
+                                   creationRevision: creationRevision))
             }
         }
-        try ReviewState(items: items, compatibility: issues).save(to: store.root)
+        let titles = Dictionary(items.map { ($0.id, $0.title) }, uniquingKeysWith: { first, _ in first })
+        let possibleCopies = copyCandidates()
+        func observation(_ record: XMLElement?, in platform: Platform) -> ReviewState.PreviewEntry.Observation? {
+            guard let record, let id = record.attribute("id") else { return nil }
+            return .init(modified: record.attribute("modified"), entryDate: record.attribute("date"),
+                         nativeID: id, seenInRun: observed?[platform]?.contains(id))
+        }
+        let preview = allEntries.map { entry in
+            let id = entry.attribute("id")!
+            let dayOne = record(in: entry, for: .dayOne)
+            let apple = record(in: entry, for: .apple)
+            let title = titles[id] ?? reviewTitle(apple, dayOne: dayOne)
+            let unavailable = Platform.allCases.filter { platform in
+                !supported.contains(platform) &&
+                    proposalSource(for: platform, entry: entry, destination: record(in: entry, for: platform)) != nil
+            }
+            return ReviewState.PreviewEntry(id: id, title: title,
+                dayOne: observation(dayOne, in: .dayOne),
+                apple: observation(apple, in: .apple),
+                unavailableDestinations: unavailable,
+                possibleExistingCopy: possibleCopies.dayOne[id] != nil || possibleCopies.apple[id] != nil)
+        }
+        try ReviewState(items: items, compatibility: issues, preview: preview, previewVersion: ReviewState.currentPreviewVersion,
+                        batchEligibleIDs: observed == nil ? nil : batchEligibleIDs).save(to: store.root)
+    }
+
+    private enum CopyCandidate: Equatable {
+        case unique(String)
+        case ambiguous
+
+        init(_ ids: [String]) {
+            self = ids.count == 1 ? .unique(ids[0]) : .ambiguous
+        }
+
+        func combining(_ other: Self) -> Self { self == other ? self : .ambiguous }
+    }
+
+    private func copyCandidates() -> (dayOne: [String: CopyCandidate], apple: [String: CopyCandidate]) {
+        struct Content: Hashable {
+            let title: String
+            let body: String
+        }
+        var dayOneIDs: [Content: [String]] = [:]
+        var appleIDs: [Content: [String]] = [:]
+        for entry in allEntries {
+            let id = entry.attribute("id")!
+            switch (record(in: entry, for: .dayOne), record(in: entry, for: .apple)) {
+            case let (dayOne?, nil):
+                let native = Content(title: dayOne.first("title")?.stringValue ?? "", body: body(dayOne))
+                let text = appleText(for: dayOne)
+                let projected = Content(title: text.title, body: text.plain)
+                dayOneIDs[native, default: []].append(id)
+                if native != projected { dayOneIDs[projected, default: []].append(id) }
+            case let (nil, apple?):
+                let content = Content(title: apple.first("title")?.stringValue ?? "", body: body(apple))
+                appleIDs[content, default: []].append(id)
+            default: break
+            }
+        }
+        var dayOneMatches: [String: CopyCandidate] = [:]
+        var appleMatches: [String: CopyCandidate] = [:]
+        for (content, ids) in dayOneIDs where !content.title.isEmpty || !content.body.isEmpty {
+            guard let other = appleIDs[content] else { continue }
+            let apple = CopyCandidate(other)
+            let dayOne = CopyCandidate(ids)
+            for id in ids { dayOneMatches[id] = dayOneMatches[id]?.combining(apple) ?? apple }
+            for id in other { appleMatches[id] = appleMatches[id]?.combining(dayOne) ?? dayOne }
+        }
+        return (dayOneMatches, appleMatches)
     }
 
     struct CreationInput: Codable {
@@ -363,6 +476,13 @@ struct Engine {
         let message: String
         let date: String?
         let bookmarked: Bool?
+    }
+
+    func verifyCreationRevision(for id: String, expected: String?) throws {
+        guard let expected else { return }
+        guard let entry = allEntries.first(where: { $0.attribute("id") == id }), revision(of: entry) == expected else {
+            throw SyncError("This entry changed after the preview. Run again before creating its copy.")
+        }
     }
 
     struct AppleShortcutInput: Codable {
@@ -401,22 +521,25 @@ struct Engine {
         return try encoder.encode(payload) + Data([10])
     }
 
+    private func proposalSource(for platform: Platform, entry: XMLElement, destination: XMLElement?) -> XMLElement? {
+        if let merged = entry.first("mergedBody"), let destination {
+            return body(destination) == (merged.stringValue ?? "") ? nil : destination
+        }
+        guard entry.attribute("winner") == platform.other.rawValue,
+              let source = record(in: entry, for: platform.other) else { return nil }
+        if let destination, sameContent(source, destination) { return nil }
+        return source
+    }
+
     func proposals(for platform: Platform) throws -> XMLDocument {
         let output = XMLElement(name: "records")
         for entry in allEntries {
             let destination = record(in: entry, for: platform)
-            let proposal: XMLElement
-            if let merged = entry.first("mergedBody"), let destination {
-                let replacement = merged.stringValue ?? ""
-                guard body(destination) != replacement else { continue }
-                proposal = destination.duplicate()
-                proposal.first("body")?.stringValue = replacement
+            guard let source = proposalSource(for: platform, entry: entry, destination: destination) else { continue }
+            let proposal = source.duplicate()
+            if let merged = entry.first("mergedBody"), destination != nil {
+                proposal.first("body")?.stringValue = merged.stringValue ?? ""
                 proposal.first("native")?.detach()
-            } else {
-                guard entry.attribute("winner") == platform.other.rawValue,
-                      let source = record(in: entry, for: platform.other) else { continue }
-                if let destination, sameContent(source, destination) { continue }
-                proposal = source.duplicate()
             }
             proposal.set("syncID", entry.attribute("id"))
             if let destination {

@@ -1,6 +1,6 @@
 # Architecture
 
-Day One Journal Sync is an interactive Swift macOS app. It reconciles observations from Day One and Apple Journal through a local XML master. Changes to either app start with a proposal and require approval for that entry.
+Day One Journal Sync is an interactive Swift macOS app. It reconciles observations from Day One and Apple Journal through a local XML master. Writes use the row selections in a stepped workflow or the eligible default proposals authorized by Run All.
 
 ## Components and data flow
 
@@ -41,7 +41,14 @@ flowchart LR
 | [Store and reconciliation engine](../Sources/JournalSync/Engine.swift) | Keep native identities, reject stale input, detect divergence, compute proposals, and stage merges. A file lock serializes mutations and an atomic replacement commits the validated master. |
 | [Merge window](../Sources/JournalSync/MergeWindow.swift) | Display pending work, compatibility issues and conflicts. Open the three-pane merge view and ask for approval before starting app interactions. |
 
-A sync session takes both snapshots before reconciling. Either source can be collected through its export dialog or selected from disk. Both snapshots must pass conversion before the updated master is committed. Validated platform XML remains available for developer-driven imports.
+A sync session takes both snapshots before reconciling. Either source can be collected through its export dialog or selected from disk. Both snapshots must pass conversion before the updated master is committed. Verify collects a second pair and checks the destination observation for each attempted copy or body edit. A retained observation from a previous run does not confirm the result. Validated platform XML remains available for developer-driven imports.
+
+```mermaid
+flowchart LR
+    Read["Read both exports"] --> Resolve["Resolve links and conflicts"]
+    Resolve --> Write["Write selected changes"]
+    Write --> Verify["Verify with a second pair of exports"]
+```
 
 ## Master and preservation
 

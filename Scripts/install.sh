@@ -73,4 +73,4 @@ if [[ -e "$destination" ]]; then
     run_install /bin/mv "$destination" "$stage/previous.app"
 fi
 run_install /bin/mv "$stage/Journal Sync.app" "$destination"
-printf 'Open %s from Finder, then choose Sync. macOS will request Accessibility if needed.\n' "$destination"
+printf 'Open %s from Finder, then click Run Step or Run All. macOS will request Accessibility if needed.\n' "$destination"
